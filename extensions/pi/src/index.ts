@@ -99,14 +99,26 @@ async function ensureDaemonRunning(): Promise<boolean> {
   if (await isDaemonAlive()) return true;
 
   try {
-    const child = spawn("bansos", ["start", "--bg"], {
-      stdio: "ignore",
-      detached: true,
+    const child =
+      process.platform === "win32"
+        ? spawn(process.env.ComSpec || "cmd.exe", ["/d", "/s", "/c", "bansos", "start", "--bg"], {
+            stdio: "ignore",
+            detached: true,
+            windowsHide: true,
+          })
+        : spawn("bansos", ["start", "--bg"], {
+            stdio: "ignore",
+            detached: true,
+          });
+    let spawnFailed = false;
+    child.on("error", () => {
+      spawnFailed = true;
     });
     child.unref();
 
     const start = Date.now();
     while (Date.now() - start < 5000) {
+      if (spawnFailed) return false;
       await new Promise((r) => setTimeout(r, 200));
       // re-read each tick: the spawned daemon may land on a bumped port, published in state.json
       endpoint = readEndpoint();

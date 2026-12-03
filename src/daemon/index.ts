@@ -391,7 +391,17 @@ export function ensureOpenCodeService(log?: Logger): void {
   try {
     const check = spawnSync(whichCmd, ["opencode"], { encoding: "utf-8", timeout: 1000 });
     if (check.status === 0 && check.stdout.trim()) {
-      opencodePath = check.stdout.trim().split(/\r?\n/)[0]?.trim() ?? "";
+      const lines = check.stdout
+        .trim()
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(Boolean);
+      opencodePath =
+        (process.platform === "win32"
+          ? lines.find((line) => /\.(exe|cmd|bat)$/i.test(line))
+          : undefined) ??
+        lines[0] ??
+        "";
     }
   } catch {}
 
@@ -419,11 +429,23 @@ export function ensureOpenCodeService(log?: Logger): void {
   }
 
   try {
-    const child = spawn(opencodePath, ["serve", "--service"], {
-      stdio: "ignore",
-      detached: true,
+    const child =
+      process.platform === "win32"
+        ? spawn(process.env.ComSpec || "cmd.exe", ["/d", "/s", "/c", opencodePath, "serve", "--service"], {
+            stdio: "ignore",
+            detached: true,
+            windowsHide: true,
+          })
+        : spawn(opencodePath, ["serve", "--service"], {
+            stdio: "ignore",
+            detached: true,
+          });
+    child.on("error", (err) => {
+      log?.warn(`failed to auto-start local opencode service: ${err.message}`);
     });
     child.unref();
-    log?.info(`auto-started local opencode service (pid ${child.pid})`);
+    if (child.pid !== undefined) {
+      log?.info(`auto-started local opencode service (pid ${child.pid})`);
+    }
   } catch {}
 }
