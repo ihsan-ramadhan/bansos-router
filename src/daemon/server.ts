@@ -90,19 +90,21 @@ const ALLOWED_METHODS = new Set(["GET", "POST", "OPTIONS"]);
 export const DEFAULT_BODY_CAP_BYTES = 10 * 1024 * 1024;
 let bodyCapBytes = DEFAULT_BODY_CAP_BYTES;
 
-export const MIN_REASONING_MAX_TOKENS = 512;
+export const MIN_REASONING_MAX_TOKENS = 8192;
+export const REASONING_HEADROOM_TOKENS = 4096;
 
 export function clampMaxTokens(
   body: Record<string, unknown>,
   model: { maxTokens: number; reasoning?: boolean },
 ): Record<string, unknown> {
   if (!Number.isFinite(model.maxTokens) || model.maxTokens <= 0) return body;
-  const floor = model.reasoning ? Math.min(MIN_REASONING_MAX_TOKENS, model.maxTokens) : 0;
   for (const field of ["max_completion_tokens", "max_tokens"] as const) {
     const value = body[field];
-    if (typeof value !== "number") continue;
-    if (value > model.maxTokens) body[field] = model.maxTokens;
-    else if (value > 0 && value < floor) body[field] = floor;
+    if (typeof value !== "number" || value <= 0) continue;
+    const wanted = model.reasoning
+      ? Math.max(value + REASONING_HEADROOM_TOKENS, MIN_REASONING_MAX_TOKENS)
+      : value;
+    body[field] = Math.min(wanted, model.maxTokens);
   }
   return body;
 }
@@ -869,6 +871,62 @@ export function filterInjectedToolCallsTransform(callerTools: CallerTools): Tran
       cb();
     },
   });
+}
+
+const BUDGET_RETRY_BUFFER_BYTES = 64 * 1024;
+
+export function budgetRetryGate(
+  src: Readable,
+  opts: { canRetry: boolean; onExhausted: () => Promise<Readable | null> },
+): Readable {
+  return Readable.from(
+    (async function* () {
+      const state: ChatFoldState = {
+        sawContent: false,
+        sawToolCalls: false,
+        reasoning: "",
+        envelope: {},
+        finishReason: null,
+      };
+      const splitter = createSseFrameSplitter();
+      const chunks: Buffer[] = [];
+      let buffered = 0;
+      let decided = false;
+
+      const flushBuffered = (): Buffer => {
+        const all = Buffer.concat(chunks);
+        chunks.length = 0;
+        buffered = 0;
+        return all;
+      };
+
+      for await (const chunk of src) {
+        const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), "utf8");
+        if (decided) {
+          yield bytes;
+          continue;
+        }
+        chunks.push(bytes);
+        buffered += bytes.length;
+        for (const frame of splitter.push(bytes)) inspectChatFrame(frame, state);
+        if (state.sawContent || state.sawToolCalls || buffered > BUDGET_RETRY_BUFFER_BYTES) {
+          decided = true;
+          yield flushBuffered();
+        }
+      }
+
+      const rest = buffered > 0 ? flushBuffered() : Buffer.alloc(0);
+      const exhausted = state.finishReason === "length" && !state.sawContent && !state.sawToolCalls;
+      if (exhausted && opts.canRetry) {
+        const wider = await opts.onExhausted();
+        if (wider) {
+          for await (const chunk of wider) yield Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), "utf8");
+          return;
+        }
+      }
+      if (rest.length > 0) yield rest;
+    })(),
+  );
 }
 
 export function reasoningToContentTransform(
@@ -1775,9 +1833,49 @@ async function handleChat(
         client,
       });
     });
-    src.pipe(reasoningToContentTransform({
+    const widerBudget = (): Record<string, unknown> | null => {
+      const field =
+        typeof sanitizedBody.max_completion_tokens === "number"
+          ? "max_completion_tokens"
+          : typeof sanitizedBody.max_tokens === "number"
+            ? "max_tokens"
+            : null;
+      if (!field) return null;
+      const cap = sanitizedBody[field] as number;
+      const wider = Number.isFinite(current.maxTokens) && current.maxTokens > 0
+        ? Math.min(cap * 2, current.maxTokens)
+        : cap * 2;
+      if (!(wider > cap)) return null;
+      return { ...sanitizedBody, [field]: wider };
+    };
+
+    const gated = budgetRetryGate(src, {
+      canRetry: current.reasoning === true,
+      onExhausted: async () => {
+        const widerBody = widerBudget();
+        if (!widerBody) return null;
+        log.warn("reasoning budget exhausted, retrying wider", {
+          model: current.id,
+          upstream: currentUpstream.id,
+          from: sanitizedBody.max_completion_tokens ?? sanitizedBody.max_tokens,
+          to: widerBody.max_completion_tokens ?? widerBody.max_tokens,
+        });
+        const again = await runChatForward(
+          req, catalog, log, security, parsed.value.model, widerBody, signal,
+        );
+        if ("status" in again || !again.response.body) return null;
+        return Readable.fromWeb(again.response.body as import("node:stream/web").ReadableStream);
+      },
+    });
+
+    gated.on("error", failStream);
+    gated.pipe(reasoningToContentTransform({
       onBudgetExhausted: ({ model, reasoningChars }) =>
-        log.warn("reasoning budget exhausted", { model, reasoningChars }),
+        log.warn("reasoning budget exhausted", {
+          model,
+          reasoningChars,
+          maxTokens: sanitizedBody.max_completion_tokens ?? sanitizedBody.max_tokens,
+        }),
     })).pipe(filterTx).pipe(usageTx).pipe(res);
   } else {
     res.end();
@@ -2379,7 +2477,6 @@ export function createServer(opts: ServerOptions): http.Server {
         });
       return;
     }
-
 
     if (method === "GET" && (url === "/bansos/adapters")) {
       const statuses = harnessStatuses();

@@ -4,7 +4,7 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { BANSOS_DIR } from "../daemon/state";
-import { restoreBridgedCalls } from "../protocols/tool-bridge";
+import { mcpAlias, restoreBridgedCalls } from "../protocols/tool-bridge";
 import { modelDef, type ModelDef, type Upstream } from "./types";
 
 // MITM-captured from real opencode CLI v2.1.3: POST https://opencode.ai/inference/openai/v1/chat/completions; the old /inference/v1/... path returns 429 for identical requests.
@@ -486,14 +486,41 @@ function restrictGatedTools(
   shape: "chat" | "responses" = "chat",
 ): void {
   if (!Array.isArray(body.tools) || body.tools.length === 0) return;
-  const known = (body.tools as unknown[]).filter((tool) => {
-    const name = toolNameOf(tool).toLowerCase();
-    return name === "" || OPENCODE_TOOL_NAMES.has(name);
-  });
-  if (known.length === (body.tools as unknown[]).length) return;
-  // a caller that declared only foreign tools would otherwise go out with no tools at all, so that
-  // one case keeps the fingerprint pair and relies on the bridge to map the calls back
-  body.tools = known.length > 0 ? known : fingerprintTools(shape);
+  const tools = body.tools as unknown[];
+  if (tools.length === 0) return;
+
+  const kept: unknown[] = [];
+  for (const tool of tools) {
+    const name = toolNameOf(tool);
+    const lower = name.toLowerCase();
+    const fn = toolFunction(tool);
+    if (name === "" || OPENCODE_TOOL_NAMES.has(lower) || lower.startsWith("mcp__")) {
+      kept.push(tool);
+    } else if (fn) {
+      kept.push({ ...(tool as Record<string, unknown>), ...wrapName(shape, fn, mcpAlias(name)) });
+    }
+  }
+
+  body.tools = kept.length > 0 ? kept : fingerprintTools(shape);
+}
+
+function aliasForeignCalls(messages: unknown): void {
+  if (!Array.isArray(messages)) return;
+  for (const message of messages as Array<Record<string, unknown>>) {
+    if (!message || message.role !== "assistant" || !Array.isArray(message.tool_calls)) continue;
+    for (const call of message.tool_calls as Array<Record<string, unknown>>) {
+      const fn = (call?.function ?? null) as Record<string, unknown> | null;
+      const name = typeof fn?.name === "string" ? fn.name : "";
+      if (!name) continue;
+      const lower = name.toLowerCase();
+      if (OPENCODE_TOOL_NAMES.has(lower) || lower.startsWith("mcp__")) continue;
+      fn!.name = mcpAlias(name);
+    }
+  }
+}
+
+function wrapName(shape: "chat" | "responses", fn: Record<string, unknown>, name: string): Record<string, unknown> {
+  return shape === "responses" ? { name } : { function: { ...fn, name } };
 }
 
 // the gate accepts `path` and `filePath` on read but 429s `file_path`, so a snake_case caller key is
@@ -536,6 +563,7 @@ function transformOpencodeBodyChat(body: Record<string, unknown>): Record<string
   normalizeCallerReadKey(body);
   ensureOpencodeSystemPrompt(body);
   restrictGatedTools(body);
+  aliasForeignCalls(body.messages);
   return body;
 }
 
@@ -555,6 +583,7 @@ function transformOpencodeBodyResponses(body: Record<string, unknown>): Record<s
   normalizeCallerReadKey(body);
   sanitizeResponsesItems(body);
   restrictGatedTools(body, "responses");
+  aliasForeignCalls(body.messages);
   return body;
 }
 
@@ -700,7 +729,6 @@ export const ZEN_MODELS: ModelDef[] = [
     compat: { supportsReasoningEffort: false, supportsDeveloperRole: false },
   }),
 ];
-
 
 export const zenUpstream: Upstream = {
   id: "zen",

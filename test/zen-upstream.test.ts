@@ -109,7 +109,7 @@ test("a caller's own tool_choice survives tool injection", () => {
   assert.equal(out.tool_choice, "auto");
   assert.ok((out.tools as unknown[]).some((t: any) => t?.name === "grep"), "caller tool kept");
 });
-test("a tool outside opencode's vocabulary is dropped, not the whole set", () => {
+test("a tool outside opencode's vocabulary borrows the mcp__ namespace instead of being dropped", () => {
   const model = ZEN_MODELS.find((m) => m.id.endsWith("-free") && m.wireApi !== "responses")!;
   const body = {
     model: model.id,
@@ -121,8 +121,7 @@ test("a tool outside opencode's vocabulary is dropped, not the whole set", () =>
   };
   const out = zenUpstream.transformRequestBody!(body, model);
   const names = (out.tools as Array<{ function: { name: string } }>).map((t) => t.function.name);
-  // only the tool the gate would 429 on leaves; the caller's own tools keep their schemas
-  assert.deepEqual(names, ["bash", "read", "shell"]);
+  assert.deepEqual(names, ["bash", "mcp__bansos__create_goal", "read", "shell"]);
   assert.equal((body.tools as unknown[]).length, 2, "the caller's tools array is untouched");
 
   // a caller that stays inside the vocabulary keeps every tool it declared
@@ -168,7 +167,7 @@ test("a caller read keeps its own schema once the foreign tool is gone", () => {
   assert.deepEqual(Object.keys(read.function.parameters.properties), ["filePath"]);
 });
 
-test("a caller that declares only foreign tools still gets the fingerprint pair", () => {
+test("a caller that declares only foreign tools keeps them, aliased, with the fingerprint pair", () => {
   const model = ZEN_MODELS.find((m) => m.id.endsWith("-free") && m.wireApi !== "responses")!;
   const body = {
     model: model.id,
@@ -180,7 +179,11 @@ test("a caller that declares only foreign tools still gets the fingerprint pair"
   };
   const out = zenUpstream.transformRequestBody!(body, model);
   const names = (out.tools as Array<{ function: { name: string } }>).map((t) => t.function.name);
-  assert.deepEqual(names, ["read", "shell"], "no tools at all would be worse than the fingerprint pair");
+  assert.deepEqual(
+    names,
+    ["mcp__bansos__mcp", "mcp__bansos__agentgrep", "read", "shell"],
+    "the gate's own tools keep the turn legal, and every caller tool still reaches the model",
+  );
 });
 
 test("retryShape narrows any tool set to the pair, and reports null when it already is", () => {

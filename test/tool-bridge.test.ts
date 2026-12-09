@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { Readable } from "node:stream";
-import { callerToolsFromBody } from "../src/protocols/tool-bridge";
+import { callerToolsFromBody, mcpAlias, mcpAliasOrigin } from "../src/protocols/tool-bridge";
 import { filterInjectedToolCallsTransform, streamToChatResponse } from "../src/daemon/server";
 import { AnthropicStreamEncoder } from "../src/protocols/anthropic";
 import { ResponsesStreamEncoder } from "../src/protocols/responses";
@@ -197,5 +197,22 @@ test("a caller read already using path or filePath is forwarded untouched", () =
     const tools = callerToolsFromBody(body);
     assert.equal(tools.renameOwnArgs?.("read"), false, `${key} needs no rename`);
     assert.equal(tools.ownArgs?.("read", JSON.stringify({ [key]: "/tmp/x" })), null);
+  }
+});
+
+test("a foreign caller tool keeps its own name and arguments through the mcp__ alias", () => {
+  const body = { tools: [fn("read", { path: { type: "string" } }), fn("codemode", { code: { type: "string" } }, ["code"])] };
+  const tools = callerToolsFromBody(body);
+  const translate = tools.bridge!(mcpAlias("codemode"))!;
+  assert.deepEqual(translate('{"code":"return 1"}'), { name: "codemode", arguments: '{"code":"return 1"}' });
+  assert.equal(tools.bridge!(mcpAlias("runtime_exec")), null, "an alias nobody declared is swallowed, not guessed");
+});
+
+test("aliases are reversible and never collide", () => {
+  const names = ["codemode", "a.b", "a_b", "NotebookEdit", "qmd search"];
+  const aliases = names.map(mcpAlias);
+  assert.equal(new Set(aliases).size, names.length, "two caller names cannot share one alias");
+  for (const [i, alias] of aliases.entries()) {
+    assert.equal(mcpAliasOrigin(alias), names[i], "the gate-safe name decodes back to the caller's name");
   }
 });

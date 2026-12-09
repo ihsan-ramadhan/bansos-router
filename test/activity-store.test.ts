@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { ActivityStore, ACTIVITY_DIR, type ActivityEvent } from "../src/daemon/activity";
 import { BANSOS_DIR } from "../src/daemon/state";
-import { MIN_REASONING_MAX_TOKENS, clampMaxTokens } from "../src/daemon/server";
+import { MIN_REASONING_MAX_TOKENS, REASONING_HEADROOM_TOKENS, clampMaxTokens } from "../src/daemon/server";
 
 const sample = (over: Partial<ActivityEvent> = {}): ActivityEvent => ({
   id: 0,
@@ -111,14 +111,22 @@ test("a reasoning model gets a floor on the output budget so the answer is not a
   assert.equal(floored.max_tokens, MIN_REASONING_MAX_TOKENS);
   assert.equal(floored.max_completion_tokens, MIN_REASONING_MAX_TOKENS);
 
-  const generous = clampMaxTokens({ max_tokens: 2000 }, { maxTokens: 131072, reasoning: true });
-  assert.equal(generous.max_tokens, 2000, "a cap above the floor is left alone");
+  const headroom = clampMaxTokens({ max_tokens: MIN_REASONING_MAX_TOKENS }, { maxTokens: 131072, reasoning: true });
+  assert.equal(
+    headroom.max_tokens,
+    MIN_REASONING_MAX_TOKENS + REASONING_HEADROOM_TOKENS,
+    "a cap at the floor still gets room for thinking plus the answer",
+  );
+  const generous = clampMaxTokens({ max_tokens: 16384 }, { maxTokens: 131072, reasoning: true });
+  assert.equal(generous.max_tokens, 16384 + REASONING_HEADROOM_TOKENS, "thinking is billed inside the same budget");
 
   const nonReasoning = clampMaxTokens({ max_tokens: 48 }, { maxTokens: 8192, reasoning: false });
   assert.equal(nonReasoning.max_tokens, 48, "a plain model keeps the caller's cap");
 
   const smallModel = clampMaxTokens({ max_tokens: 48 }, { maxTokens: 256, reasoning: true });
-  assert.equal(smallModel.max_tokens, 256, "the floor never exceeds what the model can emit");
+  assert.equal(smallModel.max_tokens, 256, "the budget never exceeds what the model can emit");
+  const tight = clampMaxTokens({ max_tokens: 3000, max_completion_tokens: 3000 }, { maxTokens: 4096, reasoning: true });
+  assert.equal(tight.max_tokens, 4096, "clamped to the model, not to the headroom");
 
   const absent = clampMaxTokens({ temperature: 0.2 }, { maxTokens: 131072, reasoning: true });
   assert.deepEqual(absent, { temperature: 0.2 }, "no cap means the upstream default, not a guess");

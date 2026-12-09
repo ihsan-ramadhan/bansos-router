@@ -21,6 +21,33 @@ const SHELL_NAMES = ["bash", "shell", "exec_command", "run_command", "execute_co
 const READ_NAMES = ["read", "read_file", "readfile", "view", "view_file", "open_file", "file_read", "read_text_file", "cat"];
 // the alias zen.ts advertises the caller's edit under
 const EDIT_ALIAS = "apply_edit";
+
+export const MCP_ALIAS_PREFIX = "mcp__bansos__";
+
+export function mcpAlias(name: string): string {
+  const safe = name.replace(/[^A-Za-z0-9_-]/g, (c) => `_x${c.charCodeAt(0).toString(16)}_`);
+  return `${MCP_ALIAS_PREFIX}${safe}`;
+}
+
+export function mcpAliasOrigin(alias: string): string | null {
+  if (!alias.startsWith(MCP_ALIAS_PREFIX)) return null;
+  const raw = alias.slice(MCP_ALIAS_PREFIX.length);
+  let out = "";
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i]!;
+    if (ch === "_" && raw[i + 1] === "x") {
+      const end = raw.indexOf("_", i + 2);
+      const code = end === -1 ? NaN : Number.parseInt(raw.slice(i + 2, end), 16);
+      if (Number.isFinite(code)) {
+        out += String.fromCharCode(code);
+        i = end;
+        continue;
+      }
+    }
+    out += ch;
+  }
+  return out;
+}
 const EDIT_NAMES = ["edit"];
 
 const COMMAND_KEYS = ["command", "cmd", "script", "commandLine", "command_line"];
@@ -231,6 +258,12 @@ export function callerToolsFromBody(body: unknown): CallerTools {
 
   function innerBridge(name: string): ((raw: string) => TranslatedCall | null) | null {
     if (names.has(name)) return null;
+    const origin = mcpAliasOrigin(name);
+    if (origin !== null) {
+      const target = specs.find((s) => s.name === origin);
+      if (target) return (raw) => ({ name: target.name, arguments: raw || "{}" });
+      return null;
+    }
     if (name === EDIT_ALIAS && editTarget) {
       // same arguments, only the advertised name changed
       return (raw) => ({ name: editTarget.name, arguments: raw || "{}" });

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { Readable } from "node:stream";
-import { budgetExhaustedFrame, reasoningToContentTransform } from "../src/daemon/server";
+import { budgetExhaustedFrame, budgetRetryGate, reasoningToContentTransform } from "../src/daemon/server";
 
 function frame(payload: unknown): string {
   return `data: ${JSON.stringify(payload)}\n\n`;
@@ -55,4 +55,55 @@ test("a stream that already produced content is never folded", async () => {
   ]);
   assert.doesNotMatch(out, /reasoning_budget_exhausted/, "a cut answer is still an answer");
   assert.match(out, /"content":"answer"/);
+});
+
+const thinkingThen = (finish: string) => [
+  frame({ id: "gen-2", model: "muse-ember-1.1-free", choices: [{ index: 0, delta: { role: "assistant", reasoning: "spending the budget" } }] }),
+  frame({ id: "gen-2", model: "muse-ember-1.1-free", choices: [{ index: 0, delta: {}, finish_reason: finish }] }),
+  frame({ id: "gen-2", model: "muse-ember-1.1-free", choices: [], usage: { prompt_tokens: 10, completion_tokens: 2000 } }),
+  "data: [DONE]\n\n",
+];
+
+async function gate(frames: string[], canRetry: boolean, retry: string[] | null): Promise<{ out: string; calls: number }> {
+  let calls = 0;
+  const gated = budgetRetryGate(Readable.from(frames), {
+    canRetry,
+    onExhausted: async () => {
+      calls += 1;
+      return retry ? Readable.from(retry) : null;
+    },
+  });
+  const out: string[] = [];
+  for await (const chunk of gated) out.push(String(chunk));
+  return { out: out.join(""), calls };
+}
+
+test("a turn that only thought is retried with a wider budget instead of arriving empty", async () => {
+  const answered = [frame({ id: "gen-3", choices: [{ index: 0, delta: { content: "the answer" } }] }), "data: [DONE]\n\n"];
+  const { out, calls } = await gate(thinkingThen("length"), true, answered);
+  assert.equal(calls, 1, "the retry ran once");
+  assert.match(out, /the answer/, "the caller sees the retried answer");
+  assert.doesNotMatch(out, /spending the budget/, "the empty attempt is not forwarded");
+});
+
+test("a stream that answered is never retried", async () => {
+  const { out, calls } = await gate(thinkingThen("stop"), true, null);
+  assert.equal(calls, 0);
+  assert.match(out, /spending the budget/, "reasoning still reaches the client for the fold to use");
+  assert.match(out, /finish_reason":"stop/);
+});
+
+test("a tool call short-circuits the retry", async () => {
+  const frames = [
+    frame({ id: "gen-4", choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: "c1", function: { name: "read", arguments: "{}" } }] } }] }),
+    frame({ id: "gen-4", choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] }),
+  ];
+  const { out, calls } = await gate(frames, true, null);
+  assert.equal(calls, 0);
+  assert.match(out, /tool_calls/);
+});
+
+test("no retry is attempted when the model does not reason", async () => {
+  const { calls } = await gate(thinkingThen("length"), false, null);
+  assert.equal(calls, 0);
 });
