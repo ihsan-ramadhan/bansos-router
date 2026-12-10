@@ -57,7 +57,7 @@ test("llm7 chat request is forwarded through the configured relay", async () => 
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
-        model: "codestral-latest",
+        model: "gpt-oss:20b",
         messages: [{ role: "user", content: "say ok" }],
         max_tokens: 8,
       }),
@@ -73,7 +73,7 @@ test("llm7 chat request is forwarded through the configured relay", async () => 
       "relay target must be the origin llm7 actually calls (LLM7_BASE_URL)",
     );
     assert.equal(seen0.path, "/v1/chat/completions");
-    assert.equal(seen0.model, "codestral-latest");
+    assert.equal(seen0.model, "gpt-oss:20b");
   } finally {
     saveRelayState(prev);
     await new Promise<void>((r) => server.close(() => r()));

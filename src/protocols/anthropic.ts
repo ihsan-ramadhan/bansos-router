@@ -256,7 +256,7 @@ export class AnthropicStreamEncoder {
   private nextIndex = 0;
   private sawText = false;
   private thinkingBuffer = "";
-  private tools = new Map<number, { dropped: boolean; id?: string; args: string; translate?: Translator }>();
+  private tools = new Map<number, { dropped: boolean; id?: string; name: string; args: string; translate?: Translator }>();
   private usage = { input_tokens: 0, output_tokens: 0 };
   private stopReason: string | null = null;
 
@@ -301,7 +301,7 @@ export class AnthropicStreamEncoder {
           const name = tc?.function?.name;
           if (typeof name !== "string") continue;
           const dropped = this.callerTools !== undefined && !this.callerTools.has(name);
-          tool = { dropped, id: tc.id, args: "", translate: dropped ? this.callerTools?.bridge?.(name) ?? undefined : undefined };
+          tool = { dropped, id: tc.id, name, args: "", translate: dropped ? this.callerTools?.bridge?.(name) ?? undefined : undefined };
           this.tools.set(ti, tool);
           if (!tool.dropped) {
             out.push(...this.closeOpen());
@@ -330,8 +330,10 @@ export class AnthropicStreamEncoder {
     const out: string[] = this.start();
     let bridged = false;
     for (const [ti, tool] of this.tools) {
+      if (!tool.dropped) continue;
       const id = tool.id || `toolu_${ti}_${Date.now().toString(36)}`;
-      const call = tool.translate?.(tool.args, id);
+      const fallback = this.callerTools?.any?.() ? { name: tool.name, arguments: tool.args || "{}" } : null;
+      const call = tool.translate?.(tool.args, id) ?? fallback;
       if (!call) continue;
       tool.dropped = false;
       bridged = true;

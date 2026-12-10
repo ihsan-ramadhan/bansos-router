@@ -770,7 +770,7 @@ export function declaredToolNames(body: unknown): Set<string> {
 
 export function filterInjectedToolCallsTransform(callerTools: CallerTools): Transform {
   const verdict = new Map<number, boolean>();
-  const bridged = new Map<number, { id?: string; args: string; translate: Translator }>();
+  const bridged = new Map<number, { id?: string; name: string; args: string; translate: Translator }>();
   let forwarded = false;
   let envelope: Record<string, unknown> = {};
 
@@ -779,7 +779,12 @@ export function filterInjectedToolCallsTransform(callerTools: CallerTools): Tran
     for (const [index, b] of bridged) {
       const id = b.id ?? `call_${index}_${Date.now().toString(36)}`;
       const call = b.translate(b.args, id);
-      if (call) toolCalls.push({ index, id, type: "function", function: call });
+      toolCalls.push({
+        index,
+        id,
+        type: "function",
+        function: call ?? { name: b.name, arguments: b.args || "{}" },
+      });
     }
     bridged.clear();
     if (toolCalls.length === 0) return "";
@@ -827,7 +832,7 @@ export function filterInjectedToolCallsTransform(callerTools: CallerTools): Tran
             : own
               ? null
               : callerTools.bridge?.(name);
-          if (translate) bridged.set(tc.index, { id: tc.id, args: "", translate });
+          if (translate) bridged.set(tc.index, { id: tc.id, name, args: "", translate });
           else if (!own && callerTools.any?.()) verdict.set(tc.index, true);
         }
         const b = bridged.get(tc.index);

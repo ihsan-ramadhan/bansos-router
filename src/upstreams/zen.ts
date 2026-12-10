@@ -600,6 +600,46 @@ interface ModelsDevIndex {
   opencode?: { models?: Record<string, ModelsDevModel> };
 }
 
+interface ZenListingModel {
+  id?: string;
+  name?: string;
+  type?: string;
+  limit?: { context?: number; output?: number };
+  modalities?: { input?: string[] };
+  capabilities?: { reasoning?: { supported?: boolean } };
+  cost?: { text?: { input?: { price?: number }; output?: { price?: number } } };
+}
+
+function zenListingModalities(entry: ZenListingModel): string[] {
+  return (entry.modalities?.input ?? []).map((m) => {
+    if (m === "text") return "text";
+    if (m.startsWith("image/")) return "image";
+    if (m === "application/pdf") return "pdf";
+    return m;
+  });
+}
+
+export function zenEntryIsFree(entry: ZenListingModel, indexed: ModelsDevModel | undefined): boolean {
+  const input = entry.cost?.text?.input?.price ?? indexed?.cost?.input;
+  const output = entry.cost?.text?.output?.price;
+  if (input === undefined && output === undefined) return (entry.id ?? "").endsWith("-free");
+  return input === 0 && (output === undefined || output === 0);
+}
+
+function zenEntryToIndex(entry: ZenListingModel, indexed: ModelsDevModel | undefined): ModelsDevModel {
+  const inputs = zenListingModalities(entry);
+  return {
+    name: entry.name ?? indexed?.name,
+    reasoning: entry.capabilities?.reasoning?.supported ?? indexed?.reasoning,
+    cost: indexed?.cost,
+    limit: {
+      context: entry.limit?.context ?? indexed?.limit?.context,
+      output: entry.limit?.output ?? indexed?.limit?.output,
+    },
+    modalities: inputs.length > 0 ? { input: inputs } : indexed?.modalities,
+  };
+}
+
 function discardBody(res: Response | null): void {
   void res?.body?.cancel().catch(() => {});
 }
@@ -756,63 +796,18 @@ export const zenUpstream: Upstream = {
         return null;
       }
 
-      const listing = (await listRes.json()) as { data?: { id: string }[] };
-      const listed = new Set((listing.data ?? []).map((m) => m.id));
-      if (listed.size === 0) return null;
+      const listing = (await listRes.json()) as { data?: ZenListingModel[] };
+      const entries = (listing.data ?? []).filter((m): m is ZenListingModel & { id: string } => Boolean(m?.id));
+      if (entries.length === 0) return null;
 
+      const indexed = index?.opencode?.models ?? {};
       const kept: ModelDef[] = [];
-      const unservable = new Set<string>();
-      for (const [id, m] of Object.entries(index?.opencode?.models ?? {})) {
-        if (m?.status === "deprecated" || m?.cost?.input !== 0) {
-          unservable.add(id);
-          continue;
-        }
-        if (!listed.has(id)) continue;
-        kept.push(zenModelFromIndex(id, m));
-      }
-
-      const resolved = new Set(kept.map((m) => m.id));
-      for (const m of ZEN_MODELS) {
-        if (resolved.has(m.id)) continue;
-        if (listed.has(m.id) && !unservable.has(m.id)) {
-          kept.push(m);
-          continue;
-        }
-        const responsesWire = m.wireApi === "responses";
-        const probe = await fetch(
-          responsesWire ? `${ZEN_INFERENCE_URL}/responses` : `${ZEN_INFERENCE_URL}/chat/completions`,
-          {
-            method: "POST",
-            headers: { "content-type": "application/json", ...opencodeHeaders() },
-            body: JSON.stringify(
-              responsesWire
-                ? {
-                    model: m.id,
-                    input: "ping",
-                    max_output_tokens: 16,
-                    stream: true,
-                    tools: OPENCODE_EXACT_TOOLS.map(t => ({
-                      type: "function",
-                      name: t.function.name,
-                      description: t.function.description,
-                      parameters: t.function.parameters,
-                    })),
-                  }
-                : {
-                    model: m.id,
-                    messages: [
-                      { role: "system", content: OPENCODE_ENV_BLOCK },
-                      { role: "user", content: "ping" },
-                    ],
-                    max_tokens: 4,
-                    stream: true,
-                    tools: OPENCODE_EXACT_TOOLS,
-                  },
-            ),
-            signal: AbortSignal.timeout(15_000),
-          },
-        );
-        if (probe.ok) kept.push(m);
+      for (const entry of entries) {
+        if (entry.type !== undefined && entry.type !== "chat") continue;
+        const fromIndex = indexed[entry.id];
+        if (fromIndex?.status === "deprecated") continue;
+        if (!zenEntryIsFree(entry, fromIndex)) continue;
+        kept.push(zenModelFromIndex(entry.id, zenEntryToIndex(entry, fromIndex)));
       }
 
       if (kept.length === 0) return null;

@@ -390,22 +390,23 @@ test("status and doctor report real provider counts and the security actually in
 });
 
 test("strict mode lists and configures only models an allowed upstream serves", async () => {
-  const d = await startDaemon({ ...BASE_CONFIG, security: { mode: "strict", allowedUpstreams: ["kilo"] } });
+  const d = await startDaemon({ ...BASE_CONFIG, security: { mode: "strict", allowedUpstreams: ["zen"] } });
   try {
-    const kiloIds = SEEDED_MODELS.filter((m) => m.source === "kilo").map((m) => m.id);
+    const zenIds = SEEDED_MODELS.filter((m) => m.source === "zen").map((m) => m.id);
+    const blocked = SEEDED_MODELS.find((m) => m.source === "ovh")!;
     const listed = (await (await fetch(`${d.baseUrl}/v1/models`)).json()).data.map((m: { id: string }) => m.id);
-    assert.deepEqual(listed, kiloIds);
+    assert.deepEqual(listed, zenIds);
     const all = (await (await fetch(`${d.baseUrl}/v1/models?all=1`)).json()).data;
     assert.equal(all.length, SEEDED_MODELS.length, "the dashboard still sees blocked models to badge them");
     const status = await (await fetch(`${d.baseUrl}/bansos/status`)).json();
-    assert.equal(status.modelCount, kiloIds.length);
+    assert.equal(status.modelCount, zenIds.length);
     const render = await (await fetch(`${d.baseUrl}/bansos/adapters/render?id=aider`)).json();
     const text = JSON.stringify(render.config);
-    assert.ok(!text.includes("deepseek-v4.1-flash-free"), "the smart default skips a blocked zen model");
-    assert.ok(kiloIds.some((id) => text.includes(id)));
-    const pinned = await postJson(`${d.baseUrl}/bansos/adapters/apply`, { id: "aider", model: "big-pickle" });
+    assert.ok(!text.includes(blocked.id), "the smart default skips a model from a blocked upstream");
+    assert.ok(zenIds.some((id) => text.includes(id)));
+    const pinned = await postJson(`${d.baseUrl}/bansos/adapters/apply`, { id: "aider", model: blocked.id });
     assert.equal(pinned.status, 400, "pinning a blocked model is refused instead of writing a config that 403s");
-    assert.match((await pinned.json()).error.message, /zen, which strict mode blocks/);
+    assert.match((await pinned.json()).error.message, /ovh, which strict mode blocks/);
   } finally {
     await d.close();
   }

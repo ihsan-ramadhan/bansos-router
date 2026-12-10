@@ -8,9 +8,9 @@
 ## 1. Design goals for the upstream layer
 
 - **Keyless first**: flagship upstreams need zero credentials.
-- **Curated catalog**: we advertise only models we registered and verified;
-  never pass through an upstream's full model list (avoids leaking paid
-  models into `/v1/models`).
+- **Verified catalog**: we advertise only models that are free *and* answer a
+  turn right now; an upstream's full model list never passes through
+  (avoids leaking paid models into `/v1/models`).
 - **Liveness-gated**: free promos expire; dead models are skipped silently.
 - **Relay escape hatch**: per-IP rate limits are dodged by routing egress
   through a user-owned relay, toggled live, no daemon restart.
@@ -32,19 +32,25 @@ The catalog is **live-first with a pinned fallback**:
 - On a timer (every 30 minutes by default, `refreshIntervalMs` in
   `~/.bansos/config.json`) each upstream's own model listing is fetched and
   filtered down to free models:
-  - Kilo: ids ending in `:free`, plus the pinned list.
+  - Kilo: `pricing.prompt` and `pricing.completion` are both `0`, the output
+    modality is text only, and a paid model with a `:free` twin is offered once
+    (§2.2).
   - LLM7: `usage_based_only === false` or `tier === "turbo"`.
-  - OVH: the listing intersected with the seeds.
+  - OVH: every chat-shaped id in the listing, probed once when it is not in
+    the seed (§2.4). Availability is not stated by the listing, so this is the
+    only source that needs a probe.
+  - Zen: `cost.text.input.price` and `output.price` are `0`, the entry is a
+    chat model, and models.dev does not mark it `deprecated` (§2.1).
 - When a listing fails, times out or comes back empty, the daemon keeps the
   models from `seed()` (the pinned list), so the catalog never empties.
 - All upstreams are queried **in parallel** in one pass, so a slow gateway
   costs only its own latency instead of adding to the others.
-- **Zen uses models.dev for metadata**: its `/models` endpoint returns only
-  `{id, object, created, owned_by}`, none of the fields `ModelDef` needs and no
-  free/paid marker (even `created` is fake, stamped per request). The catalog
-  is the intersection of models.dev with the Zen listing; the local seed only
-  supplies `wireApi`, fallbacks for fields the index leaves out, and the ids to
-  probe. New free models join on their own. See §4.1.
+- **Zen advertises its own price**: `/models` carries `cost.text.input.price`,
+  `cost.text.output.price`, `type`, `capabilities`, `limit` and `modalities`, so
+  the listing decides what is free and models.dev is only metadata (names,
+  `status: deprecated`). An entry with no price at all falls back to the
+  `-free` suffix rather than being assumed free. The local seed supplies
+  `wireApi` and metadata the index leaves out, never availability. See §4.1.
 
 ## 2. Upstreams (v1)
 
@@ -55,7 +61,7 @@ The catalog is **live-first with a pinned fallback**:
 | Base URL | `https://opencode.ai/inference/openai/v1/chat/completions` |
 | Auth | Keyless passthrough (`authorization: Bearer public`) |
 | Spoofed headers | `User-Agent: opencode/latest/2.1.3/cli`, `authorization: Bearer public`, `x-opencode-client: cli`, `x-opencode-project: <hex40>`, `x-opencode-session: <session_id>`, `x-session-affinity: <session_id>`, `b3`, `traceparent` |
-| Model source | models.dev free models (`cost.input === 0`, not deprecated) intersected with live `GET /v1/models`, plus the pinned seed (`src/upstreams/zen.ts`); seeded ids missing from the live list, or marked paid or deprecated by models.dev, are probed keyless and dropped if the probe fails. A non-seeded id models.dev marks paid never enters, and a seeded one stays only while it still answers without a key, so the catalog cannot leak paid models |
+| Model source | Live `GET /v1/models`, which carries `cost.text.input.price`, `cost.text.output.price`, `type`, `capabilities`, `limit` and `modalities` per entry. An entry enters when it is a `chat` model, neither price is above `0`, and models.dev does not mark it `deprecated`; a listing that states no price at all falls back to the `-free` suffix. models.dev is metadata (names, retirement), never the free/paid verdict, and nothing is declared up front |
 | Rate limit | Unpublished; treated as best-effort |
 | Gateway quirk | The free-tier gate requires `stream: true`, the presence of core tools (`read` + `shell`), a tool vocabulary it recognises (see §2.1.1: any foreign tool name *or* description answers `429`), an `<env>` block in the system prompt, and Cloudflare JA4 TLS fingerprint matching BoringSSL. The daemon auto-spawns the local OpenCode background service (`opencode serve --service`) if installed to reuse live session affinity. When neither OpenCode nor Bun is available, requests auto-failover to Kilo/LLM7/OVH. |
 
@@ -155,7 +161,7 @@ forwarded byte-for-byte.
 |---|---|
 | Base URL | `https://api.kilo.ai/api/gateway/chat/completions` |
 | Auth | Keyless: 200 requests/hour per IP |
-| Model source | `GET https://api.kilo.ai/api/gateway/models` (filter `:free` suffix / known ids) |
+| Model source | `GET https://api.kilo.ai/api/gateway/models`, the whole catalog: free means `pricing.prompt` and `pricing.completion` are `0` (a missing price falls back to the `:free` suffix) and the output modality is text only. A paid id with a `:free` twin is offered once, under the free id. No seed list and no probe: the gateway listing is the only thing that decides what is available, so a model that comes back appears on the next refresh with no code change |
 | Quirk | Free models reject `reasoning_effort`; some emit output in `reasoning` field |
 
 ### 2.3 LLM7
@@ -178,7 +184,7 @@ forwarded byte-for-byte.
 |---|---|
 | Base URL | `https://oai.endpoints.kepler.ai.cloud.ovh.net/v1` (OpenAI-compatible) |
 | Auth | **Anonymous**: no `Authorization` header at all, no account |
-| Model source | `GET /v1/models`, intersected with the seeds in `src/upstreams/ovh.ts`. The listing carries only id and context (no reasoning or vision flags) and mixes in TTS, embedding, image and guard models, so unseeded ids are never auto-added |
+| Model source | `GET /v1/models`. The listing carries only id and context (no reasoning or vision flags) and mixes in TTS, embedding, image and guard models, so non-chat ids are dropped by name and by a zero context, and an id missing from the seeds is kept only after a 1-token chat turn answers |
 | Rate limit | **2 requests/min per IP** (`x-ratelimit-limit-minute: 2`); a 429 parks the model via `retry-after` |
 | Routing | Direct only (`relayAllowed: false`) |
 | Ids | Served as `ovh/<id>`; `transformRequestBody` strips the prefix. The prefix keeps OVH ids apart from look-alikes such as LLM7's `mistral-Nemo-Instruct-2407` |
@@ -186,12 +192,12 @@ forwarded byte-for-byte.
 
 ## 3. Catalog format
 
-Static registry shipped in code, one seed array per upstream
-(`src/upstreams/zen.ts`, `kilo.ts`, `llm7.ts`, `ovh.ts`), one entry per known
-free model. The live listings of §1.1 replace a source's seeds at
-health-check time. The **runtime catalog** is the union of the static
-registry and dynamic snapshots, filtered by liveness; only the runtime
-catalog is served.
+Membership comes from the live listing of each source (§1.1); the seeds below
+only supply metadata the listing does not state (`wireApi`, `reasoning`,
+`vision`, `maxTokens`) and the offline fallback for the three sources that
+still keep one. Kilo keeps no seed at all: its catalog is exactly the gateway
+listing. The **runtime catalog** is the union of the static registry and the
+dynamic snapshots, filtered by liveness; only the runtime catalog is served.
 
 ```ts
 type ModelDef = {
@@ -221,33 +227,29 @@ with `responsesToChatJson()` (or `responsesToChatStream()` for SSE), all in
 Responses, and Anthropic handlers, usage logging, the reasoning fold) keeps
 seeing OpenAI chat and needs no per-model branching.
 
-v1 seed (pinned seeds + live refresh; liveness drops dead ids, live `:free`
-ids from the kilo API join at runtime):
+v1 seeds (metadata and offline fallback only; membership always comes from
+the listing):
 
-**OpenCode Zen (10 seeded):** `muse-spark-1.3-contributor-free`,
-`muse-spark-1.2-contributor-free` (both `wireApi: "responses"`), `cat-jam-free`,
-`space-bunny-free`, `nemotron-3.5-lightning-free`, `longcat-2.5-preview-free`,
-`mimo-v2.6-flash-free`, `big-pickle`, `nemotron-3-ultra-free`,
-`step-5-preview-free`
+**OpenCode Zen (10 seeded):** `iceman-free`, `hy4-flash-free`,
+`tidepool-alpha-free`, `flint-40b-free`, `big-pickle`,
+`nemotron-3.5-lightning-free`, `nemotron-3.5-super-vl-free`,
+`deepseek-v4.1-flash-free`, `mimo-v2.6-flash-free`, `beam-free`
 
-**KiloCode gateway (17 seeded):** `kilo-auto/free`, `stepfun/step-3.7-flash:free`,
-`nvidia/nemotron-3-ultra-550b-a55b:free`, `nvidia/nemotron-3-super-120b-a12b:free`,
-`nvidia/nemotron-3.5-lightning:free`, `nvidia/nemotron-3.5-content-safety:free`,
-`liquid/lfm-2.5-2.6b:free`, `poolside/laguna-s-2.1:free`, `cohere/north-mini-code:free`,
-`poolside/laguna-xs-2.1:free`, `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free`,
-`inclusionai/ling-3.0-flash-sante:free`, `inclusionai/ling-3.0-flash-fin:free`,
-`dots-studio/dots-3-note-preview:free`,
-`thinkingmachines/inkling:free`, `thinkingmachines/inkling-small:free`, `openrouter/free`
+**KiloCode gateway:** none. The catalog is whatever
+`GET /api/gateway/models` lists as free and text-only.
 
-**LLM7 (5 seeded + dynamic refresh):** `codestral-latest`, `minimax-m2.7`,
-`mistral-Nemo-Instruct-2407`, `default`, `fast`. Live models are filtered by
-`usage_based_only: false` (tier turbo); the retired `DeepSeek-V4-Flash-0731` /
-`gpt-oss:20b` ids and the paid-only `gemini-3.1-flash-lite` were dropped.
+**LLM7 (5 seeded):** `gemma4:31b`, `gpt-oss:20b`, `mistral-Nemo-Instruct-2407`,
+`default`, `fast`. Live models are filtered by `usage_based_only: false`
+(tier turbo).
 
-**OVH (8 seeded, live-gated):** `ovh/gpt-oss-120b`, `ovh/gpt-oss-20b`,
-`ovh/Qwen3.5-397B-A17B`, `ovh/Qwen3.8-27B`, `ovh/Qwen3.6-27B`, `ovh/Qwen3.5-9B`,
-`ovh/Mistral-Small-3.2-24B-Instruct-2506`, `ovh/Meta-Llama-3_3-70B-Instruct`.
-A seed absent from the live listing is dropped on refresh.
+**OVH (17 seeded):** `ovh/gpt-oss-120b`, `ovh/gpt-oss-20b`,
+`ovh/DeepSeek-V4.1-Flash-1017`, `ovh/Qwen3.5-397B-A17B`, `ovh/Qwen3.8-27B`,
+`ovh/Qwen3.6-27B`, `ovh/qwen3.6-35b-a3b`, `ovh/Qwen3.5-9B`,
+`ovh/qwen3-vl-30b-a3b`, `ovh/nemotron3-nano-30b`, `ovh/nemotron3-omni-30b`,
+`ovh/gemma-4-26b-a4b`, `ovh/Mistral-Small-3.2-24B-Instruct-2506`,
+`ovh/Meta-Llama-3_3-70B-Instruct`, `ovh/Qwen2.5-VL-72B-Instruct`,
+`ovh/laguna-xs-2.1`, `ovh/Olala-v1.0-mini-7A1B`. A seed absent from the live
+listing is dropped on refresh.
 
 ## 4. Health checking
 
@@ -258,30 +260,31 @@ A seed absent from the live listing is dropped on refresh.
 | Manual | `bansos refresh` | force a check now |
 | Failure policy | upstream unreachable | keep last-known-good catalog; mark source `degraded`; do not wipe models (a blip ≠ death) |
 
-Catalog fetches are cheap (`GET /v1/models`-style). For kilo and llm7 the
-listing itself is authoritative, so liveness of **individual** models is
-derived from the upstream catalog containing that id. Zen's listing is not
-exhaustive (some servable promos are never listed), so zen re-checks each
-seed against the listing and probe-verifies keyless the unlisted ones and the
-listed ones models.dev marks paid or deprecated (typically a handful per
-refresh).
+Catalog fetches are cheap: one listing per source. The listing is the only
+authority on membership, so a model joins or leaves the catalog by appearing or
+disappearing there — never by a probe, and never by a code change. LLM7 and OVH
+also state availability per id; Kilo and Zen do not probe at all. OVH is the one
+source that probes, because its listing mixes chat with TTS, embedding and
+image models and states nothing about whether a chat turn is served.
 
 ### 4.1 Building the Zen catalog
 
-Kilo and LLM7 can auto-add a model they have never seen because their listings
-carry everything `ModelDef` needs. Zen's listing carries an id and nothing else,
-so `fetchCatalog()` assembles a model from two live sources:
+Zen's `/v1/models` now carries everything `ModelDef` needs (`cost`, `type`,
+`capabilities`, `limit`, `modalities`), so `fetchCatalog()` reads the listing
+directly and models.dev is only a second opinion about retirement:
 
-1. **models.dev** for the free/paid signal (`cost.input === 0`), retirement
-   (`status`), and the facts about the model itself: name, reasoning, context,
-   output limit, modalities. Values are used as published; a field the index
-   omits falls back to the matching `ZEN_MODELS` entry before the generic
-   default, so a dropped `limit` cannot silently shrink a known model to 128k.
-2. **Zen's live `/v1/models`** to confirm the gateway actually offers the id.
+1. **The listing** decides free-ness (`cost.text.input.price` and
+   `cost.text.output.price` both `0`), chat-ness (`type === "chat"` when stated)
+   and the facts about the model itself. An entry that states no price at all
+   falls back to the `-free` suffix instead of being assumed free.
+2. **models.dev** contributes `status: deprecated` and any field the listing
+   leaves out (name, context, output limit, modalities). Those fall back to the
+   matching `ZEN_MODELS` entry before the generic default, so a dropped `limit`
+   cannot silently shrink a known model to 128k.
 
 `wireApi` is the only field neither source carries, and it is read off the
-matching `ZEN_MODELS` entry. Everything else about a model now comes from the
-index, so there is no override table to keep in sync.
+matching `ZEN_MODELS` entry. The seed is metadata, never availability: a model
+the seed never knew still enters if the listing says it is free and chat.
 
 Two global rules still apply, because they are about this router rather than
 about any one model:
@@ -299,18 +302,13 @@ about any one model:
 
 #### Retirement and liveness
 
-A seeded model the index marks `deprecated` **or paid** is **probed** rather
-than trusted, even while Zen still lists it. Both verdicts mean the same thing
-for a keyless router: being listed no longer implies being servable. That is the difference between MiMo V2.5, which
-is retired and still answering, and DeepSeek V4 Flash Free, which was listed for
-days after it began returning 400. Alive keeps it; dead drops it.
-
-A seeded id missing from the listing is probed too, since the listing is not
-exhaustive. When models.dev is unreachable the seed alone drives the pass;
-unreachable covers a rejected fetch (DNS failure, refused connection, timeout)
-as well as a non-ok status, so an index outage degrades the pass instead of
-wiping Zen out of the catalog. When the Zen listing is unreachable the catalog
-keeps its last-known models.
+An entry the index marks `deprecated` never enters, however alive the gateway
+claims to be, and neither does one whose price is above zero. Being listed is
+not enough: a model can stay in the listing for days after it starts returning
+400. Both facts come from the listing or the index, so the pass costs two GETs
+and no chat turn. When models.dev is unreachable the listing alone drives the
+pass; when the Zen listing is unreachable the catalog keeps its last-known
+models.
 
 #### Failover tolerance
 

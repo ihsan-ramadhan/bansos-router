@@ -7,13 +7,13 @@ export const LLM7_ALIASES = ["default", "fast"] as const;
 
 export const LLM7_MODELS: ModelDef[] = [
   modelDef({
-    id: "codestral-latest",
-    name: "Codestral Latest",
+    id: "gemma4:31b",
+    name: "Gemma 4 31B",
     source: "llm7",
     reasoning: false,
-    contextWindow: 32_000,
-    maxTokens: 8_192,
-    input: ["text"],
+    contextWindow: 256_000,
+    maxTokens: 16_384,
+    input: ["text", "image"],
     compat: { supportsReasoningEffort: false, supportsDeveloperRole: false },
   }),
   modelDef({

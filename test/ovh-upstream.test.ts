@@ -5,22 +5,24 @@ import { pickFailover } from "../src/daemon/server";
 import { createLogger } from "../src/logger";
 import { OVH_MODELS, ovhUpstream } from "../src/upstreams/ovh";
 import { modelDef } from "../src/upstreams/types";
+import { withFetch } from "./fetch-stub";
 
-async function withFetch<T>(impl: typeof fetch, fn: () => Promise<T>): Promise<T> {
-  const original = globalThis.fetch;
-  globalThis.fetch = impl;
-  try {
-    return await fn();
-  } finally {
-    globalThis.fetch = original;
-  }
+function listing(
+  models: Array<{ id: string; context_length?: number; max_completion_tokens?: number }>,
+  answers: (id: string) => boolean = () => true,
+): typeof fetch {
+  return (async (url: string | URL, init?: RequestInit) => {
+    if (init?.method === "POST") {
+      const id = JSON.parse(String(init.body)).model as string;
+      return answers(id)
+        ? Response.json({ choices: [{ index: 0, message: { role: "assistant", content: "ok" } }] })
+        : new Response("not found", { status: 404 });
+    }
+    return new Response(JSON.stringify({ object: "list", data: models }));
+  }) as typeof fetch;
 }
 
-function listing(models: Array<{ id: string; context_length?: number }>): typeof fetch {
-  return (async () => new Response(JSON.stringify({ object: "list", data: models }))) as typeof fetch;
-}
-
-test("only seeded chat models that are live make the catalog", async () => {
+test("the live listing decides the catalog and non-chat tools stay out", async () => {
   const live = await withFetch(
     listing([
       { id: "gpt-oss-120b", context_length: 131_072 },
@@ -37,11 +39,48 @@ test("only seeded chat models that are live make the catalog", async () => {
   assert.ok(live?.every((m) => m.source === "ovh"));
 });
 
-test("a zero context falls back to the seed", async () => {
+test("a model with no context is not servable and drops out", async () => {
   const live = await withFetch(listing([{ id: "gpt-oss-20b", context_length: 0 }]), () =>
     ovhUpstream.fetchCatalog(),
   );
-  assert.equal(live?.[0]?.contextWindow, 131_072);
+  assert.equal(live, null, "an empty catalog is reported as unreachable, not as zero models");
+});
+
+test("a listed model that cannot answer a chat turn is dropped", async () => {
+  const live = await withFetch(
+    listing(
+      [
+        { id: "brand-new-chat", context_length: 32_768 },
+        { id: "Olala-v1.0-translate", context_length: 8_192 },
+      ],
+      (id) => id === "brand-new-chat",
+    ),
+    () => ovhUpstream.fetchCatalog(),
+  );
+  assert.deepEqual(live?.map((m) => m.id), ["ovh/brand-new-chat"]);
+});
+
+test("a seeded model is trusted without a probe on every refresh", async () => {
+  let probed = 0;
+  const live = await withFetch(
+    listing([{ id: "gpt-oss-120b", context_length: 131_072 }], () => {
+      probed += 1;
+      return false;
+    }),
+    () => ovhUpstream.fetchCatalog(),
+  );
+  assert.deepEqual(live?.map((m) => m.id), ["ovh/gpt-oss-120b"]);
+  assert.equal(probed, 0);
+});
+
+test("a chat model the seed never knew still makes the catalog", async () => {
+  const live = await withFetch(
+    listing([{ id: "brand-new-chat", context_length: 32_768, max_completion_tokens: 8_192 }]),
+    () => ovhUpstream.fetchCatalog(),
+  );
+  assert.deepEqual(live?.map((m) => m.id), ["ovh/brand-new-chat"]);
+  assert.equal(live?.[0]?.contextWindow, 32_768);
+  assert.equal(live?.[0]?.maxTokens, 8_192);
 });
 
 test("an unreachable or malformed listing keeps the last-known models", async () => {

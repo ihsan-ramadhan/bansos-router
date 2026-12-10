@@ -395,7 +395,9 @@ export class ResponsesStreamEncoder {
   close(): string[] {
     const out: string[] = this.open(this.model || "unknown");
     for (const call of this.calls.values()) {
-      const translated = call.translate?.(call.args, call.callId);
+      if (!call.dropped) continue;
+      const fallback = this.callerTools?.any?.() ? { name: call.name, arguments: call.args || "{}" } : null;
+      const translated = call.translate?.(call.args, call.callId) ?? fallback;
       if (!translated) continue;
       call.name = translated.name;
       call.args = translated.arguments;

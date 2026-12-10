@@ -265,11 +265,11 @@ test("render writes only the picked models and upstreams, and refuses bad picks"
   };
   try {
     const zen = SEEDED_MODELS.filter((m) => m.source === "zen").map((m) => m.id);
-    const picked = await opencodeModels("upstream=zen&models=kilo-auto/free");
-    assert.deepEqual(new Set(picked.ids), new Set([...zen, "kilo-auto/free"]));
+    const picked = await opencodeModels("upstream=zen&models=ovh/gpt-oss-120b");
+    assert.deepEqual(new Set(picked.ids), new Set([...zen, "ovh/gpt-oss-120b"]));
 
-    const alias = await opencodeModels("models=flint-v1.0:free");
-    assert.deepEqual(alias.ids, ["recursive/flint-v1.0:free"], "a bare alias resolves to its full id");
+    const alias = await opencodeModels("models=gpt-oss-120b");
+    assert.deepEqual(alias.ids, ["ovh/gpt-oss-120b"], "a bare alias resolves to its full id");
 
     assert.equal((await opencodeModels("")).ids.length, SEEDED_MODELS.length, "no pick keeps every model");
 
@@ -277,7 +277,7 @@ test("render writes only the picked models and upstreams, and refuses bad picks"
     assert.equal(unknown.status, 400);
     assert.match(unknown.body.error!.message, /unknown or unavailable model: nope/);
     assert.equal((await opencodeModels("upstream=nope")).status, 400);
-    assert.equal((await opencodeModels("model=big-pickle&models=kilo-auto/free")).status, 400);
+    assert.equal((await opencodeModels("model=big-pickle&models=ovh/gpt-oss-120b")).status, 400);
 
     const adapters = (await (await fetch(`${baseUrl}/bansos/adapters`)).json()) as Array<{ id: string; modelMode: string }>;
     const mode = (id: string) => adapters.find((a) => a.id === id)?.modelMode;

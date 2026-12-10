@@ -88,7 +88,7 @@ test("opencode adapter populates all models by default or single model when spec
   assert.ok(Object.keys(allParsed.provider.bansos.models).length >= 10);
   assert.ok(allParsed.provider.bansos.models["mimo-v2.6-flash-free"]);
   assert.ok(allParsed.provider.bansos.models["mimo-v2.6-flash-free"]);
-  assert.ok(allParsed.provider.bansos.models["kilo-auto/free"]);
+  assert.ok(allParsed.provider.bansos.models["ovh/gpt-oss-120b"]);
 
   // specific model
   const specificWrites = adapter.render({

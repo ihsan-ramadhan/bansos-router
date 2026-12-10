@@ -78,17 +78,8 @@ test("a model the seed never knew gets no wire api", () => {
   assert.equal(m.wireApi, undefined);
 });
 
-function stubFetch(
-  index: unknown,
-  listing: unknown,
-  indexOk: boolean | "reject" = true,
-  probeAlive: (modelId: string) => boolean = () => false,
-) {
-  return (async (url: string | URL, init?: RequestInit) => {
-    if (init?.method === "POST") {
-      const id = JSON.parse(String(init.body)).model as string;
-      return probeAlive(id) ? Response.json({ ok: true }) : new Response("dead", { status: 404 });
-    }
+function stubFetch(index: unknown, listing: unknown, indexOk: boolean | "reject" = true) {
+  return (async (url: string | URL) => {
     if (String(url) === MODELS_DEV_URL) {
       if (indexOk === "reject") throw new TypeError("fetch failed");
       return indexOk ? Response.json(index) : new Response("down", { status: 503 });
@@ -120,19 +111,16 @@ test("paid and deprecated models never enter the catalog", async () => {
   }
 });
 
-test("a retired seeded model is probed, not trusted, and survives while it answers", async () => {
+test("a model the index retired never enters the catalog, however alive it looks", async () => {
   const seeded = ZEN_MODELS[0]!;
   const original = globalThis.fetch;
   globalThis.fetch = stubFetch(
     { opencode: { models: { [seeded.id]: { cost: { input: 0 }, status: "deprecated" } } } },
     { data: [{ id: seeded.id }] },
-    true,
-    (id) => id === seeded.id,
   );
 
   try {
-    const live = await zenUpstream.fetchCatalog();
-    assert.deepEqual(live?.map((m) => m.id), [seeded.id]);
+    assert.equal(await zenUpstream.fetchCatalog(), null);
   } finally {
     globalThis.fetch = original;
   }
@@ -195,7 +183,7 @@ test("an index fetch that rejects falls back to the seed too", async () => {
   }
 });
 
-test("a seeded model the index turns paid is probed, not trusted", async () => {
+test("a seeded model the index turns paid never enters the catalog", async () => {
   const seeded = ZEN_MODELS[0]!;
   const original = globalThis.fetch;
   globalThis.fetch = stubFetch(

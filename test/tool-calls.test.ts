@@ -151,6 +151,61 @@ test("a call to a tool the caller never declared is forwarded so the turn is not
   assert.ok(out.includes('"finish_reason":"tool_calls"'), "a real call still ends as tool_calls");
 });
 
+test("a bridged call whose arguments cannot be translated still reaches the client", async () => {
+  const body = {
+    tools: [
+      {
+        type: "function",
+        function: {
+          name: "bash",
+          parameters: { type: "object", properties: { command: { type: "string" }, session: { type: "string" } }, required: ["command", "session"] },
+        },
+      },
+    ],
+  };
+  const out: string[] = [];
+  const tx = Readable.from([
+    delta(0, { id: "c1", function: { name: "shell", arguments: '{"command":"gtk3test.py"}' } }),
+    frame({ choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] }),
+    "data: [DONE]\n\n",
+  ]).pipe(filterInjectedToolCallsTransform(callerToolsFromBody(body)));
+  for await (const c of tx) out.push(c.toString());
+  const wire = out.join("");
+
+  assert.ok(wire.includes('"name":"shell"'), "dropping it would end the turn with nothing to run");
+  assert.ok(wire.includes('"finish_reason":"tool_calls"'), "the client must be told a call is waiting");
+});
+
+test("the same untranslatable call is not dropped on the anthropic or responses wire", async () => {
+  const body = {
+    tools: [
+      {
+        type: "function",
+        function: {
+          name: "bash",
+          parameters: { type: "object", properties: { command: { type: "string" }, session: { type: "string" } }, required: ["command", "session"] },
+        },
+      },
+    ],
+  };
+  const frames = [
+    { choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: "call_z", function: { name: "shell", arguments: '{"command":"gtk3test.py"}' } }] } }] },
+    { choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] },
+  ];
+
+  const { AnthropicStreamEncoder } = await import("../src/protocols/anthropic");
+  const anth = new AnthropicStreamEncoder(callerToolsFromBody(body));
+  const anthWire = [...frames.flatMap((f) => anth.push(f, "m")), ...anth.close()].join("");
+  assert.match(anthWire, /"type":"tool_use"/, "an empty turn is worse than a call the harness rejects");
+  assert.match(anthWire, /"stop_reason":"tool_use"/);
+
+  const { ResponsesStreamEncoder } = await import("../src/protocols/responses");
+  const resp = new ResponsesStreamEncoder(callerToolsFromBody(body));
+  const respWire = [...resp.open("m"), ...frames.flatMap((f) => resp.push(f)), ...resp.close()].join("");
+  assert.match(respWire, /"type":"function_call"/);
+  assert.match(respWire, /"name":"shell"/);
+});
+
 test("frames split across chunk boundaries are still filtered", async () => {
   const whole = delta(0, { id: "a", function: { name: "shell", arguments: "{}" } });
   const out = await pipeThrough([whole.slice(0, 20), whole.slice(20)], new Set());
