@@ -31,6 +31,8 @@ const SAFE_FIELD_NAMES = new Set([
   "durationMs",
   "inputTokens",
   "outputTokens",
+  "finishReason",
+  "toolCalls",
   "failoverBlocked",
   "dlpBlocked",
   "dlpRedacted",

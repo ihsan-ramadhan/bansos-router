@@ -7,9 +7,6 @@ on:
 
 permissions:
   contents: read
-  # the deploy job lists this run's artifacts before deploying; naming any permission here
-  # sets every unlisted one to none, so actions: read has to be asked for explicitly
-  actions: read
   pages: write
   id-token: write
 
@@ -56,6 +53,13 @@ jobs:
     name: Publish to Pages
     needs: publish
     runs-on: ubuntu-latest
+    # the deploy job lists this run's artifacts before deploying; naming any permission here
+    # sets every unlisted one to none, so actions: read has to be asked for explicitly
+    permissions:
+      actions: read
+      contents: read
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url }}

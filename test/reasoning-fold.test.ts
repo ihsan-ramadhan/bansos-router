@@ -107,3 +107,22 @@ test("no retry is attempted when the model does not reason", async () => {
   const { calls } = await gate(thinkingThen("length"), false, null);
   assert.equal(calls, 0);
 });
+
+test("an empty turn is retried even when the model does not reason", async () => {
+  const empty = [
+    frame({ id: "gen-5", choices: [{ index: 0, delta: {}, finish_reason: "stop" }] }),
+    frame({ id: "gen-5", choices: [], usage: { prompt_tokens: 12, completion_tokens: 0 } }),
+    "data: [DONE]\n\n",
+  ];
+  const answered = [frame({ id: "gen-6", choices: [{ index: 0, delta: { content: "second time" } }] }), "data: [DONE]\n\n"];
+  const { out, calls } = await gate(empty, false, answered);
+  assert.equal(calls, 1, "the silent stop is retried once");
+  assert.match(out, /second time/, "the caller gets the retried answer");
+});
+
+test("an empty turn whose retry also fails stays empty instead of hanging", async () => {
+  const empty = [frame({ id: "gen-7", choices: [{ index: 0, delta: {}, finish_reason: "stop" }] }), "data: [DONE]\n\n"];
+  const { out, calls } = await gate(empty, false, null);
+  assert.equal(calls, 1);
+  assert.match(out, /finish_reason":"stop/, "the empty attempt is forwarded when there is nothing better");
+});

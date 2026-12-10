@@ -7,6 +7,7 @@ export type Translator = (args: string, callId?: string) => TranslatedCall | nul
 
 export interface CallerTools {
   has(name: string): boolean;
+  any?(): boolean;
   bridge?(name: string): Translator | null;
   // a declared tool whose arguments need renaming back to the caller's own field names
   ownArgs?(name: string, argumentsJson: string): TranslatedCall | null;
@@ -25,28 +26,20 @@ const EDIT_ALIAS = "apply_edit";
 export const MCP_ALIAS_PREFIX = "mcp__bansos__";
 
 export function mcpAlias(name: string): string {
-  const safe = name.replace(/[^A-Za-z0-9_-]/g, (c) => `_x${c.charCodeAt(0).toString(16)}_`);
+  const safe = Array.from(name, (ch) =>
+    /[A-Za-z0-9-]/.test(ch) ? ch : `_x${(ch.codePointAt(0) ?? 0).toString(16)}_`,
+  ).join("");
   return `${MCP_ALIAS_PREFIX}${safe}`;
 }
 
 export function mcpAliasOrigin(alias: string): string | null {
   if (!alias.startsWith(MCP_ALIAS_PREFIX)) return null;
-  const raw = alias.slice(MCP_ALIAS_PREFIX.length);
-  let out = "";
-  for (let i = 0; i < raw.length; i++) {
-    const ch = raw[i]!;
-    if (ch === "_" && raw[i + 1] === "x") {
-      const end = raw.indexOf("_", i + 2);
-      const code = end === -1 ? NaN : Number.parseInt(raw.slice(i + 2, end), 16);
-      if (Number.isFinite(code)) {
-        out += String.fromCharCode(code);
-        i = end;
-        continue;
-      }
-    }
-    out += ch;
-  }
-  return out;
+  return alias
+    .slice(MCP_ALIAS_PREFIX.length)
+    .replace(/_x([0-9a-f]+)_/g, (whole, hex: string) => {
+      const code = Number.parseInt(hex, 16);
+      return Number.isFinite(code) ? String.fromCodePoint(code) : whole;
+    });
 }
 const EDIT_NAMES = ["edit"];
 
@@ -236,6 +229,7 @@ export function callerToolsFromBody(body: unknown): CallerTools {
   const editTarget = specs.find((s) => EDIT_NAMES.includes(s.name.trim().toLowerCase()));
   return {
     has: (name) => names.has(name),
+    any: () => specs.length > 0,
     bridge(name) {
       return innerBridge(name);
     },

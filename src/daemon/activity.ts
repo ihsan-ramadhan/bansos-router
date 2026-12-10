@@ -18,6 +18,8 @@ export interface ActivityEvent {
   durationMs: number;
   status: ActivityStatus;
   statusCode?: number;
+  finishReason?: string;
+  toolCalls?: number;
   failoverFrom?: string;
   client?: string;
 }

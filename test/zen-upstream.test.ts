@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { zenUpstream, ZEN_MODELS } from "../src/upstreams/zen";
+import { mcpAlias } from "../src/protocols/tool-bridge";
 import { modelDef } from "../src/upstreams/types";
 
 // no live zen model is on the responses wire right now, the transform still has to handle one
@@ -121,7 +122,7 @@ test("a tool outside opencode's vocabulary borrows the mcp__ namespace instead o
   };
   const out = zenUpstream.transformRequestBody!(body, model);
   const names = (out.tools as Array<{ function: { name: string } }>).map((t) => t.function.name);
-  assert.deepEqual(names, ["bash", "mcp__bansos__create_goal", "read", "shell"]);
+  assert.deepEqual(names, ["bash", mcpAlias("create_goal"), "read", "shell"]);
   assert.equal((body.tools as unknown[]).length, 2, "the caller's tools array is untouched");
 
   // a caller that stays inside the vocabulary keeps every tool it declared

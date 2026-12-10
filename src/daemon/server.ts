@@ -828,6 +828,7 @@ export function filterInjectedToolCallsTransform(callerTools: CallerTools): Tran
               ? null
               : callerTools.bridge?.(name);
           if (translate) bridged.set(tc.index, { id: tc.id, args: "", translate });
+          else if (!own && callerTools.any?.()) verdict.set(tc.index, true);
         }
         const b = bridged.get(tc.index);
         if (b && typeof tc?.function?.arguments === "string") b.args += tc.function.arguments;
@@ -877,7 +878,7 @@ const BUDGET_RETRY_BUFFER_BYTES = 64 * 1024;
 
 export function budgetRetryGate(
   src: Readable,
-  opts: { canRetry: boolean; onExhausted: () => Promise<Readable | null> },
+  opts: { canRetry: boolean; onExhausted: (reason: "length" | "stop") => Promise<Readable | null> },
 ): Readable {
   return Readable.from(
     (async function* () {
@@ -916,9 +917,15 @@ export function budgetRetryGate(
       }
 
       const rest = buffered > 0 ? flushBuffered() : Buffer.alloc(0);
-      const exhausted = state.finishReason === "length" && !state.sawContent && !state.sawToolCalls;
-      if (exhausted && opts.canRetry) {
-        const wider = await opts.onExhausted();
+      const silent = !state.sawContent && !state.sawToolCalls;
+      const reason =
+        state.finishReason === "length" && silent && opts.canRetry
+          ? "length"
+          : state.finishReason === "stop" && silent && state.reasoning.length === 0
+            ? "stop"
+            : null;
+      if (reason) {
+        const wider = await opts.onExhausted(reason);
         if (wider) {
           for await (const chunk of wider) yield Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), "utf8");
           return;
@@ -994,9 +1001,12 @@ export function logUsageTransform(
 ): Transform {
   let tail = "";
   let reported = false;
+  const toolCallIndexes = new Set<string>();
   return new Transform({
     transform(chunk, _enc, cb) {
-      tail = `${tail}${chunk.toString("utf8")}`.slice(-16384);
+      const text = chunk.toString("utf8");
+      tail = `${tail}${text}`.slice(-16384);
+      for (const m of text.matchAll(/"tool_calls"\s*:\s*\[\s*\{\s*"index"\s*:\s*(\d+)/g)) toolCallIndexes.add(m[1]!);
       // usage lands in the last frame: only scan a chunk that mentions it
       if (!reported && tail.includes('"usage"')) {
         const obj = findUsageObject(tail);
@@ -1005,7 +1015,16 @@ export function logUsageTransform(
           if (usage) {
             reported = true;
             if (booked) booked.recorded = true;
-            log.info("chat done", { model, upstream, durationMs: Date.now() - startedAt, ...usage });
+            const finishReasons = [...tail.matchAll(/"finish_reason"\s*:\s*"([a-z_]+)"/g)];
+            const finishReason = finishReasons.at(-1)?.[1];
+            log.info("chat done", {
+              model,
+              upstream,
+              durationMs: Date.now() - startedAt,
+              ...usage,
+              ...(finishReason ? { finishReason } : {}),
+              ...(toolCallIndexes.size > 0 ? { toolCalls: toolCallIndexes.size } : {}),
+            });
             activity?.record({
               kind,
               model,
@@ -1016,6 +1035,8 @@ export function logUsageTransform(
               cachedTokens: usage.cachedTokens ?? 0,
               durationMs: Date.now() - startedAt,
               status: "ok",
+              ...(finishReason ? { finishReason } : {}),
+              ...(toolCallIndexes.size > 0 ? { toolCalls: toolCallIndexes.size } : {}),
               ...(requestedModel && requestedModel !== model ? { failoverFrom: requestedModel } : {}),
               ...(client ? { client } : {}),
             });
@@ -1851,10 +1872,10 @@ async function handleChat(
 
     const gated = budgetRetryGate(src, {
       canRetry: current.reasoning === true,
-      onExhausted: async () => {
+      onExhausted: async (reason) => {
         const widerBody = widerBudget();
         if (!widerBody) return null;
-        log.warn("reasoning budget exhausted, retrying wider", {
+        log.warn(reason === "length" ? "reasoning budget exhausted, retrying wider" : "empty turn, retrying once", {
           model: current.id,
           upstream: currentUpstream.id,
           from: sanitizedBody.max_completion_tokens ?? sanitizedBody.max_tokens,

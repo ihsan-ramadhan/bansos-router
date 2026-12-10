@@ -218,11 +218,11 @@ function applyDeepseekProfile(write: ConfigWrite, ctx: SetupContext, report: Set
 
 // without this entry dsh keeps answering from deepseek-official, which needs a key the user may not have
 export function dshEnsureDefaultModel(content: string, ctx: SetupContext): string {
-  if (/^\s*-\s*id:\s*['"]?agent-default-model['"]?\s*$/m.test(content)) return content;
+  if (/^[ \t]*-[ \t]*id:[ \t]*['"]?agent-default-model['"]?[ \t]*$/m.test(content)) return content;
   const entry = ["- id: agent-default-model", "  config:", "    provider: bansos", `    model: ${ctx.defaultModel}`];
   const lines = content.split("\n");
   const end = lines.findIndex((l) => l.trim() === `# ${END_MARKER}`);
-  if (end === -1) return `${content.replace(/\n*$/, "\n")}${entry.join("\n")}\n`;
+  if (end === -1) return `${content.trimEnd()}\n${entry.join("\n")}\n`;
   lines.splice(end, 0, ...entry);
   return lines.join("\n");
 }

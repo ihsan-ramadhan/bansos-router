@@ -335,7 +335,7 @@ function openclawAdapter(): HarnessAdapter {
 
 // jcode honours JCODE_HOME and falls back to ~/.jcode
 function jcodeConfigPath(): string {
-  return `${process.env.JCODE_HOME?.trim().replace(/\/+$/, "") || "~/.jcode"}/config.toml`;
+  return `${process.env.JCODE_HOME?.trim().replace(/\/$/, "") || "~/.jcode"}/config.toml`;
 }
 
 function jcodeAdapter(): HarnessAdapter {

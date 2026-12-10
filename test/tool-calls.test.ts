@@ -92,10 +92,14 @@ test("a plain content stream still folds into one message", async () => {
 
 import { Readable } from "node:stream";
 import { declaredToolNames, filterInjectedToolCallsTransform } from "../src/daemon/server";
+import { callerToolsFromBody } from "../src/protocols/tool-bridge";
 
 async function pipeThrough(frames: string[], callerTools: Set<string>): Promise<string> {
   const out: string[] = [];
-  const tx = Readable.from(frames).pipe(filterInjectedToolCallsTransform(callerTools));
+  const declared = callerToolsFromBody({
+    tools: [...callerTools].map((name) => ({ type: "function", function: { name, parameters: { type: "object" } } })),
+  });
+  const tx = Readable.from(frames).pipe(filterInjectedToolCallsTransform(declared));
   for await (const c of tx) out.push(c.toString());
   return out.join("");
 }
@@ -132,7 +136,7 @@ test("a streamed call the caller declared passes through untouched", async () =>
   assert.equal(out, frames.join(""), "byte-identical when nothing is filtered");
 });
 
-test("streaming keeps the caller's call while dropping ours in the same turn", async () => {
+test("a call to a tool the caller never declared is forwarded so the turn is not silently dead", async () => {
   const out = await pipeThrough(
     [
       delta(0, { id: "a", function: { name: "read", arguments: "{}" } }),
@@ -142,7 +146,7 @@ test("streaming keeps the caller's call while dropping ours in the same turn", a
     new Set(["grep"]),
   );
 
-  assert.ok(!out.includes('"name":"read"'));
+  assert.ok(out.includes('"name":"read"'), "the client learns which tool the model wanted");
   assert.ok(out.includes('"name":"grep"'));
   assert.ok(out.includes('"finish_reason":"tool_calls"'), "a real call still ends as tool_calls");
 });

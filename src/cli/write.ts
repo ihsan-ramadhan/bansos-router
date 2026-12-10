@@ -62,8 +62,8 @@ export function parseJsonc(text: string): Record<string, unknown> {
 }
 
 function markerBlock(content: string, markers: [string, string]): string {
-  if (content.includes(markers[0])) return `${content.replace(/\s+$/, "")}\n`;
-  return `${markers[0]}\n${content.replace(/\s+$/, "")}\n${markers[1]}\n`;
+  if (content.includes(markers[0])) return `${content.trimEnd()}\n`;
+  return `${markers[0]}\n${content.trimEnd()}\n${markers[1]}\n`;
 }
 
 function findBlock(
@@ -88,12 +88,12 @@ export function applyBlockWrite(
   const span = findBlock(lines, markers[0], markers[1]);
   if (span) {
     const [si, ei] = span;
-    const head = lines.slice(0, si).join("\n").replace(/\s+$/, "");
+    const head = lines.slice(0, si).join("\n").trimEnd();
     const tail = lines.slice(ei + 1).join("\n").replace(/^\s+/, "");
-    const parts = [head, block.replace(/\s+$/, ""), tail].filter((s) => s !== "");
+    const parts = [head, block.trimEnd(), tail].filter((s) => s !== "");
     return `${parts.join("\n\n")}\n`;
   }
-  const base = existing.replace(/\s+$/, "");
+  const base = existing.trimEnd();
   return base ? `${base}\n\n${block}` : block;
 }
 
@@ -136,10 +136,10 @@ export function applyTomlBlockWrite(
   tableName: string,
   fillOnly = false,
 ): string {
-  const stripped = removeBlock(existing, markers).replace(/\s+$/, "");
+  const stripped = removeBlock(existing, markers).trimEnd();
   const lines = stripped === "" ? [] : stripped.split("\n");
 
-  const contentLines = content.replace(/\s+$/, "").split("\n");
+  const contentLines = content.trimEnd().split("\n");
   const tblIdx = contentLines.findIndex((l) => /^\[/.test(l.trim()));
   const rootKeys = tblIdx === -1 ? contentLines : contentLines.slice(0, tblIdx);
   const tableBody = tblIdx === -1 ? [] : contentLines.slice(tblIdx + 1);
@@ -150,7 +150,7 @@ export function applyTomlBlockWrite(
   const headerRe = new RegExp(`^\\[${tableName.replace(/\./g, "\\.")}\\]\\s*$`);
   const headerIdx = lines.findIndex((l) => headerRe.test(l.trim()));
   if (headerIdx === -1) {
-    const base = lines.join("\n").replace(/\s+$/, "");
+    const base = lines.join("\n").trimEnd();
     if (tableSection.length === 0) return `${base}\n`;
     const block = markerBlock(tableSection.join("\n"), markers);
     return base ? `${base}\n\n${block}` : block;
@@ -180,7 +180,7 @@ export function applyTomlBlockWrite(
       sectionEnd++;
     }
   }
-  return `${lines.join("\n").replace(/\s+$/, "")}\n`;
+  return `${lines.join("\n").trimEnd()}\n`;
 }
 
 // drop a whole [table] section, including any [[table.*]] sub-tables that follow it
@@ -193,7 +193,7 @@ export function removeTomlSection(content: string, table: string): string {
     if (/^\s*\[/.test(line)) skipping = headerRe.test(line.trim());
     if (!skipping) out.push(line);
   }
-  return `${out.join("\n").replace(/\n{3,}/g, "\n\n").replace(/\s+$/, "")}\n`;
+  return `${out.join("\n").replace(/\n{3,}/g, "\n\n").trimEnd()}\n`;
 }
 
 // jcode rewrites config.toml without comments, so undo cannot find the marked block afterwards
@@ -206,7 +206,7 @@ export function stripJcodeDefaults(content: string): string {
     if (inProvider && /^\s*default_(provider|model)\s*=/.test(line)) continue;
     out.push(line);
   }
-  return `${out.join("\n").replace(/\n{3,}/g, "\n\n").replace(/\s+$/, "")}\n`;
+  return `${out.join("\n").replace(/\n{3,}/g, "\n\n").trimEnd()}\n`;
 }
 
 export function removeTomlBlock(existing: string, markers: [string, string]): string {
@@ -216,7 +216,7 @@ export function removeTomlBlock(existing: string, markers: [string, string]): st
     if (TOML_TAGGED_RE.test(l)) continue;
     out.push(l.startsWith(TOML_PREV_TAG) ? l.slice(TOML_PREV_TAG.length) : l);
   }
-  return `${out.join("\n").replace(/\s+$/, "")}\n`.replace(/^\n+/, "");
+  return `${out.join("\n").trimEnd()}\n`.replace(/^\n+/, "");
 }
 
 // nest a child mapping (content at column 0) under a top-level YAML key, keyed by a marker block
@@ -227,7 +227,7 @@ export function applyYamlBlockWrite(
   parentKey: string,
 ): string {
   const key = parentKey.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const stripped = removeBlock(existing, markers).replace(/\s+$/, "");
+  const stripped = removeBlock(existing, markers).trimEnd();
   const lines = stripped === "" ? [] : stripped.split("\n");
 
   const parentRe = new RegExp(`^${key}:\\s*(#.*)?$`);
@@ -236,7 +236,7 @@ export function applyYamlBlockWrite(
     throw new Error(`cannot merge under inline "${parentKey}:"; edit the file by hand`);
   }
 
-  const body = content.replace(/\s+$/, "").split("\n");
+  const body = content.trimEnd().split("\n");
   const parentIdx = lines.findIndex((l) => parentRe.test(l));
 
   if (parentIdx === -1) {
@@ -268,12 +268,12 @@ export function applyYamlBlockWrite(
     }
   }
   lines.splice(insertAt, 0, ...block);
-  return `${lines.join("\n").replace(/\s+$/, "")}\n`;
+  return `${lines.join("\n").trimEnd()}\n`;
 }
 
 // remove the marked block (markers inclusive)
 // continue rewrites config.yaml through its own UI and drops our comments, so undo matches the entries
-export const CONTINUE_ITEM_RE = /^\s*-\s*name:\s*['"]?Bansos - /m;
+export const CONTINUE_ITEM_RE = /^[ \t]*-[ \t]*name:[ \t]*['"]?Bansos - /m;
 
 export function removeContinueModels(content: string): string {
   const out: string[] = [];
@@ -286,7 +286,7 @@ export function removeContinueModels(content: string): string {
     if (inItem && (/^\s*-\s/.test(line) || /^\S/.test(line))) inItem = false;
     if (!inItem) out.push(line);
   }
-  return `${out.join("\n").replace(/\n{3,}/g, "\n\n").replace(/\s+$/, "")}\n`;
+  return `${out.join("\n").replace(/\n{3,}/g, "\n\n").trimEnd()}\n`;
 }
 
 export function removeBlock(
@@ -297,7 +297,7 @@ export function removeBlock(
   const span = findBlock(lines, markers[0], markers[1]);
   if (!span) return existing;
   const [si, ei] = span;
-  const head = lines.slice(0, si).join("\n").replace(/\s+$/, "");
+  const head = lines.slice(0, si).join("\n").trimEnd();
   // a block inside a mapping leaves the rest of that mapping behind, so keep the tail's indent
   const tail = lines.slice(ei + 1).join("\n").replace(/^[ \t]*\n/, "");
   return `${[head, tail].filter((s) => s !== "").join("\n\n")}\n`;
